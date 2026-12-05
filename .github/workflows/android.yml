@@ -31,7 +31,7 @@ jobs:
       - name: Build Rust library for Android
         run: |
           set -o pipefail
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs build --release 2>&1 | tee /tmp/rust-build.log || { tail -30 /tmp/rust-build.log | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
+          CARGO_TERM_COLOR=never cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs build --release 2>&1 | tee /tmp/rust-build.log || { message=$(tail -45 /tmp/rust-build.log | sed ':a;N;$!ba;s/\n/%0A/g'); echo "::error::$message"; exit 1; }
       - name: Build APK
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
