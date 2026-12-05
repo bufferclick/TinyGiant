@@ -1,0 +1,15 @@
+[package]
+name = "tinygiant"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "tinygiant"
+crate-type = ["cdylib"]
+
+[dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+
+[profile.release]
+opt-level = 3
+strip = true
