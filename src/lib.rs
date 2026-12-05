@@ -1,37 +1,27 @@
-//! TinyGiant: shows the FPS of an uncapped (swap interval 0) GLES2 render loop.
-//! No fonts, no UI toolkit: the number is drawn as 7-segment digits using
-//! scissored glClear calls.
-
+//! Native Android FPS visualizer. The counter measures successful EGL swaps,
+//! not physical display scanout or an independent GPU benchmark.
 use android_activity::{AndroidApp, MainEvent, PollEvent};
-use std::ffi::c_void;
-use std::ptr;
-use std::time::{Duration, Instant};
+use std::{ffi::c_void, ptr, time::{Duration, Instant}};
 
 type Ptr = *mut c_void;
-
-// ---- EGL / GLES2 FFI (libEGL.so and libGLESv2.so are part of the NDK) ----
 #[link(name = "EGL")]
 extern "C" {
-    fn eglGetDisplay(display_id: Ptr) -> Ptr;
-    fn eglInitialize(dpy: Ptr, major: *mut i32, minor: *mut i32) -> u32;
-    fn eglChooseConfig(
-        dpy: Ptr,
-        attribs: *const i32,
-        configs: *mut Ptr,
-        config_size: i32,
-        num_config: *mut i32,
-    ) -> u32;
-    fn eglCreateWindowSurface(dpy: Ptr, config: Ptr, win: Ptr, attribs: *const i32) -> Ptr;
-    fn eglCreateContext(dpy: Ptr, config: Ptr, share: Ptr, attribs: *const i32) -> Ptr;
-    fn eglMakeCurrent(dpy: Ptr, draw: Ptr, read: Ptr, ctx: Ptr) -> u32;
-    fn eglSwapInterval(dpy: Ptr, interval: i32) -> u32;
-    fn eglSwapBuffers(dpy: Ptr, surface: Ptr) -> u32;
-    fn eglQuerySurface(dpy: Ptr, surface: Ptr, attribute: i32, value: *mut i32) -> u32;
-    fn eglDestroySurface(dpy: Ptr, surface: Ptr) -> u32;
-    fn eglDestroyContext(dpy: Ptr, ctx: Ptr) -> u32;
-    fn eglTerminate(dpy: Ptr) -> u32;
+    fn eglGetDisplay(id: Ptr) -> Ptr;
+    fn eglInitialize(d: Ptr, major: *mut i32, minor: *mut i32) -> u32;
+    fn eglChooseConfig(d: Ptr, attrs: *const i32, configs: *mut Ptr, size: i32, count: *mut i32) -> u32;
+    fn eglGetConfigAttrib(d: Ptr, config: Ptr, attr: i32, value: *mut i32) -> u32;
+    fn eglCreateWindowSurface(d: Ptr, config: Ptr, window: Ptr, attrs: *const i32) -> Ptr;
+    fn eglCreateContext(d: Ptr, config: Ptr, share: Ptr, attrs: *const i32) -> Ptr;
+    fn eglMakeCurrent(d: Ptr, draw: Ptr, read: Ptr, ctx: Ptr) -> u32;
+    fn eglSwapInterval(d: Ptr, interval: i32) -> u32;
+    fn eglSwapBuffers(d: Ptr, surface: Ptr) -> u32;
+    fn eglQuerySurface(d: Ptr, surface: Ptr, attr: i32, value: *mut i32) -> u32;
+    fn eglDestroySurface(d: Ptr, surface: Ptr) -> u32;
+    fn eglDestroyContext(d: Ptr, ctx: Ptr) -> u32;
+    fn eglTerminate(d: Ptr) -> u32;
 }
-
+#[link(name = "android")]
+extern "C" { fn ANativeWindow_setBuffersGeometry(window: Ptr, width: i32, height: i32, format: i32) -> i32; }
 #[link(name = "GLESv2")]
 extern "C" {
     fn glClearColor(r: f32, g: f32, b: f32, a: f32);
@@ -39,187 +29,156 @@ extern "C" {
     fn glEnable(cap: u32);
     fn glScissor(x: i32, y: i32, w: i32, h: i32);
 }
+const NONE: i32 = 0x3038;
+const WIDTH: i32 = 0x3057;
+const HEIGHT: i32 = 0x3056;
 
-const EGL_NONE: i32 = 0x3038;
-const EGL_RED_SIZE: i32 = 0x3024;
-const EGL_GREEN_SIZE: i32 = 0x3023;
-const EGL_BLUE_SIZE: i32 = 0x3022;
-const EGL_SURFACE_TYPE: i32 = 0x3033;
-const EGL_WINDOW_BIT: i32 = 0x0004;
-const EGL_RENDERABLE_TYPE: i32 = 0x3040;
-const EGL_OPENGL_ES2_BIT: i32 = 0x0004;
-const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
-const EGL_WIDTH: i32 = 0x3057;
-const EGL_HEIGHT: i32 = 0x3056;
-const GL_SCISSOR_TEST: u32 = 0x0C11;
-const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
-
-struct Gfx {
-    dpy: Ptr,
-    surf: Ptr,
-    ctx: Ptr,
-}
-
+struct Gfx { dpy: Ptr, surf: Ptr, ctx: Ptr }
 impl Gfx {
-    fn new(window: Ptr) -> Option<Gfx> {
+    fn new(window: Ptr) -> Option<Self> {
         unsafe {
             let dpy = eglGetDisplay(ptr::null_mut());
-            if dpy.is_null() || eglInitialize(dpy, ptr::null_mut(), ptr::null_mut()) == 0 {
-                return None;
-            }
-            let cfg_attribs = [
-                EGL_SURFACE_TYPE,
-                EGL_WINDOW_BIT,
-                EGL_RENDERABLE_TYPE,
-                EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE,
-                8,
-                EGL_GREEN_SIZE,
-                8,
-                EGL_BLUE_SIZE,
-                8,
-                EGL_NONE,
-            ];
-            let mut config: Ptr = ptr::null_mut();
-            let mut n: i32 = 0;
-            if eglChooseConfig(dpy, cfg_attribs.as_ptr(), &mut config, 1, &mut n) == 0 || n < 1 {
-                return None;
-            }
-            let surf = eglCreateWindowSurface(dpy, config, window, ptr::null());
-            let ctx_attribs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
-            let ctx = eglCreateContext(dpy, config, ptr::null_mut(), ctx_attribs.as_ptr());
-            if surf.is_null() || ctx.is_null() {
-                return None;
-            }
-            if eglMakeCurrent(dpy, surf, surf, ctx) == 0 {
-                return None;
-            }
-            // 0 = don't wait for vsync => uncapped as far as the app is concerned
+            if dpy.is_null() || eglInitialize(dpy, ptr::null_mut(), ptr::null_mut()) == 0 { return None; }
+            let mut gfx = Gfx { dpy, surf: ptr::null_mut(), ctx: ptr::null_mut() };
+            let attrs = [0x3033, 4, 0x3040, 4, 0x3024, 8, 0x3023, 8, 0x3022, 8, NONE];
+            let (mut config, mut count) = (ptr::null_mut(), 0);
+            if eglChooseConfig(dpy, attrs.as_ptr(), &mut config, 1, &mut count) == 0 || count == 0 { return None; }
+            let mut format = 0;
+            if eglGetConfigAttrib(dpy, config, 0x302E, &mut format) == 0 || ANativeWindow_setBuffersGeometry(window, 0, 0, format) != 0 { return None; }
+            gfx.surf = eglCreateWindowSurface(dpy, config, window, ptr::null());
+            if gfx.surf.is_null() { return None; }
+            gfx.ctx = eglCreateContext(dpy, config, ptr::null_mut(), [0x3098, 2, NONE].as_ptr());
+            if gfx.ctx.is_null() || eglMakeCurrent(dpy, gfx.surf, gfx.surf, gfx.ctx) == 0 { return None; }
+            // Ask for no swap interval; the driver/compositor may still impose one.
             eglSwapInterval(dpy, 0);
-            glEnable(GL_SCISSOR_TEST);
-            Some(Gfx { dpy, surf, ctx })
+            glEnable(0x0C11);
+            Some(gfx)
         }
     }
-
     fn size(&self) -> (i32, i32) {
-        let (mut w, mut h) = (0i32, 0i32);
-        unsafe {
-            eglQuerySurface(self.dpy, self.surf, EGL_WIDTH, &mut w);
-            eglQuerySurface(self.dpy, self.surf, EGL_HEIGHT, &mut h);
-        }
+        let (mut w, mut h) = (0, 0);
+        unsafe { eglQuerySurface(self.dpy, self.surf, WIDTH, &mut w); eglQuerySurface(self.dpy, self.surf, HEIGHT, &mut h); }
         (w, h)
     }
+    fn swap(&self) -> bool { unsafe { eglSwapBuffers(self.dpy, self.surf) != 0 } }
+}
+impl Drop for Gfx {
+    fn drop(&mut self) { unsafe {
+        eglMakeCurrent(self.dpy, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        if !self.surf.is_null() { eglDestroySurface(self.dpy, self.surf); }
+        if !self.ctx.is_null() { eglDestroyContext(self.dpy, self.ctx); }
+        eglTerminate(self.dpy);
+    } }
+}
 
-    fn swap(&self) {
-        unsafe {
-            eglSwapBuffers(self.dpy, self.surf);
-        }
+fn fill(x: i32, y: i32, w: i32, h: i32, sh: i32, c: (f32, f32, f32)) {
+    if w <= 0 || h <= 0 { return; }
+    unsafe { glScissor(x, sh - y - h, w, h); glClearColor(c.0, c.1, c.2, 1.0); glClear(0x4000); }
+}
+// 3x5 bitmap font, rows from top to bottom.
+fn glyph(c: char) -> [u8; 5] {
+    match c {
+        '0'=>[7,5,5,5,7], '1'=>[2,6,2,2,7], '2'=>[7,1,7,4,7], '3'=>[7,1,7,1,7],
+        '4'=>[5,5,7,1,1], '5'=>[7,4,7,1,7], '6'=>[7,4,7,5,7], '7'=>[7,1,1,1,1],
+        '8'=>[7,5,7,5,7], '9'=>[7,5,7,1,7], 'A'=>[2,5,7,5,5], 'C'=>[7,4,4,4,7],
+        'D'=>[6,5,5,5,6], 'E'=>[7,4,6,4,7], 'F'=>[7,4,6,4,4], 'I'=>[7,2,2,2,7],
+        'L'=>[4,4,4,4,7], 'M'=>[5,7,7,5,5], 'N'=>[5,7,7,7,5], 'O'=>[7,5,5,5,7],
+        'P'=>[6,5,6,4,4], 'R'=>[6,5,6,5,5], 'S'=>[7,4,7,1,7], 'T'=>[7,2,2,2,2],
+        'U'=>[5,5,5,5,7], 'W'=>[5,5,7,7,5], 'Y'=>[5,5,2,2,2],
+        '.'=>[0,0,0,0,2], ':'=>[0,2,0,2,0], '-'=>[0,0,7,0,0], _=>[0;5],
     }
-
-    fn destroy(self) {
-        unsafe {
-            eglMakeCurrent(self.dpy, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-            eglDestroySurface(self.dpy, self.surf);
-            eglDestroyContext(self.dpy, self.ctx);
-            eglTerminate(self.dpy);
+}
+fn text(s: &str, x: i32, y: i32, scale: i32, sh: i32, color: (f32,f32,f32)) {
+    for (i, c) in s.chars().enumerate() {
+        for (row, bits) in glyph(c).iter().enumerate() {
+            for col in 0..3 { if bits & (1 << (2-col)) != 0 {
+                fill(x + (i as i32 * 4 + col) * scale, y + row as i32 * scale, scale, scale, sh, color);
+            } }
         }
     }
 }
-
-// ---- tiny 7-segment renderer ----
-// segment bits: a=1 b=2 c=4 d=8 e=16 f=32 g=64
-const SEGS: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
-// (x, y, w, h) in units, digit cell is 5 wide x 9 tall
-const RECTS: [(i32, i32, i32, i32); 7] = [
-    (0, 0, 5, 1), // a
-    (4, 0, 1, 5), // b
-    (4, 4, 1, 5), // c
-    (0, 8, 5, 1), // d
-    (0, 4, 1, 5), // e
-    (0, 0, 1, 5), // f
-    (0, 4, 5, 1), // g
-];
-
-fn fill(x: i32, y_top: i32, w: i32, h: i32, screen_h: i32, c: (f32, f32, f32)) {
-    unsafe {
-        glScissor(x, screen_h - y_top - h, w, h);
-        glClearColor(c.0, c.1, c.2, 1.0);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
+// A demo samples the same constant-speed movement at a fixed rate; the screen
+// still updates at the app's own swap rate. No assumption about refresh rate.
+fn position(seconds: f64, rate: Option<f64>, width: i32) -> i32 {
+    let t = match rate { Some(r) => (seconds * r).floor() / r, None => seconds };
+    let phase = (t * 0.35).rem_euclid(2.0);
+    let progress = if phase <= 1.0 { phase } else { 2.0 - phase };
+    (progress * width.max(0) as f64) as i32
 }
-
-fn draw_number(n: u32, sw: i32, sh: i32) {
-    let digits: Vec<usize> = n.to_string().bytes().map(|b| (b - b'0') as usize).collect();
-    let u = (sw / 40).max(1);
-    let count = digits.len() as i32;
-    let total_w = count * 5 * u + (count - 1) * 2 * u;
-    let mut x0 = (sw - total_w) / 2;
-    let y0 = (sh - 9 * u) / 2;
-    for d in digits {
-        let mask = SEGS[d];
-        for (i, r) in RECTS.iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                fill(x0 + r.0 * u, y0 + r.1 * u, r.2 * u, r.3 * u, sh, (1.0, 1.0, 1.0));
-            }
-        }
-        x0 += 7 * u;
+fn draw(w: i32, h: i32, seconds: f64, fps: f64) {
+    let bg = (0.035, 0.05, 0.085);
+    let white = (0.88, 0.93, 1.0);
+    fill(0, 0, w, h, h, bg);
+    let margin = (w / 18).max(4);
+    let scale = (w / 100).clamp(1, 8);
+    text("TINYGIANT", margin, h / 20, scale * 2, h, white); // compact bitmap title
+    text("LIVE SWAP RATE", margin, h / 7, scale, h, (0.40, 0.76, 1.0));
+    text(&format!("{:.1} FPS", fps), margin, h / 7 + scale * 9, scale * 3, h, white);
+    text("APP SWAPS NOT DISPLAY FPS", margin, h * 3 / 10, scale, h, (0.55, 0.65, 0.75));
+    let rows = [("LIVE", None, (0.24, 0.88, 0.72)), ("60 FPS DEMO", Some(60.0), (0.35, 0.64, 1.0)), ("30 FPS DEMO", Some(30.0), (1.0, 0.65, 0.35))];
+    let row_h = h * 19 / 100;
+    let start = h * 37 / 100;
+    let track_w = (w - margin * 2).max(1);
+    let bar_w = (track_w / 10).max(2);
+    for (i, (label, rate, color)) in rows.iter().enumerate() {
+        let y = start + i as i32 * row_h;
+        text(label, margin, y, scale, h, white);
+        let track_y = y + scale * 8;
+        let track_h = (row_h / 3).max(3);
+        fill(margin, track_y, track_w, track_h, h, (0.12, 0.16, 0.22));
+        let x = position(seconds, *rate, track_w - bar_w);
+        fill(margin + x, track_y, bar_w, track_h, h, *color);
     }
 }
 
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     let mut gfx: Option<Gfx> = None;
-    let mut quit = false;
-
-    let mut frames: u32 = 0;
-    let mut fps: u32 = 0;
+    let (mut quit, mut resumed) = (false, false);
+    let mut frames = 0u32;
+    let mut fps = 0.0;
     let mut last = Instant::now();
-    let mut tick: i32 = 0;
-
+    let start = Instant::now();
     while !quit {
-        // Sleep until an event arrives while we have no window; otherwise never wait.
-        let timeout = if gfx.is_some() { Some(Duration::ZERO) } else { None };
-
-        app.poll_events(timeout, |event| {
-            if let PollEvent::Main(e) = event {
-                match e {
-                    MainEvent::InitWindow { .. } => {
-                        if let Some(w) = app.native_window() {
-                            gfx = Gfx::new(w.ptr().as_ptr() as Ptr);
-                            last = Instant::now();
-                            frames = 0;
-                        }
-                    }
-                    MainEvent::TerminateWindow { .. } => {
-                        if let Some(g) = gfx.take() {
-                            g.destroy();
-                        }
-                    }
-                    MainEvent::Destroy => quit = true,
-                    _ => {}
+        let active = gfx.is_some() && resumed;
+        app.poll_events(if active { Some(Duration::ZERO) } else { None }, |event| {
+            if let PollEvent::Main(e) = event { match e {
+                MainEvent::Resume => { resumed = true; last = Instant::now(); frames = 0; fps = 0.0; }
+                MainEvent::Pause => { resumed = false; }
+                MainEvent::InitWindow { .. } => {
+                    gfx = None;
+                    if let Some(w) = app.native_window() { gfx = Gfx::new(w.ptr().as_ptr() as Ptr); }
+                    last = Instant::now(); frames = 0; fps = 0.0;
                 }
-            }
+                MainEvent::TerminateWindow { .. } => { gfx = None; }
+                MainEvent::Destroy => quit = true,
+                _ => {}
+            } }
         });
-
+        if quit || !resumed { continue; }
         if let Some(g) = &gfx {
             let (w, h) = g.size();
-            if w > 0 && h > 0 {
-                // background (full-screen scissor)
-                fill(0, 0, w, h, h, (0.05, 0.05, 0.08));
-                draw_number(fps, w, h);
-                // moving bar so you can see it is really animating
-                tick = (tick + 4) % w;
-                fill(tick, h - h / 50, w / 20, h / 50, h, (0.2, 0.8, 0.3));
-            }
-            g.swap();
-
+            if w <= 0 || h <= 0 { std::thread::sleep(Duration::from_millis(16)); continue; }
+            draw(w, h, start.elapsed().as_secs_f64(), fps);
+            if !g.swap() { gfx = None; continue; }
             frames += 1;
             let elapsed = last.elapsed();
-            if elapsed >= Duration::from_millis(500) {
-                fps = (frames as f64 / elapsed.as_secs_f64()).round() as u32;
-                frames = 0;
-                last = Instant::now();
+            if elapsed >= Duration::from_secs(1) {
+                fps = frames as f64 / elapsed.as_secs_f64();
+                frames = 0; last = Instant::now();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position;
+    #[test] fn fixed_rate_holds_between_ticks() {
+        assert_eq!(position(1.001, Some(30.0), 1000), position(1.020, Some(30.0), 1000));
+        assert_ne!(position(1.001, Some(60.0), 1000), position(1.020, Some(60.0), 1000));
+    }
+    #[test] fn stays_on_track() {
+        for n in 0..1000 { let x = position(n as f64 / 60.0, None, 100); assert!((0..=100).contains(&x)); }
     }
 }
