@@ -1,7 +1,8 @@
 # TinyGiant
 
 A Rust NativeActivity Android app that displays its measured EGL swap rate and
-compares live motion with 60 FPS and 30 FPS sampled-motion demos. The counter is
+compares live motion with 60 FPS and 30 FPS sampled-motion demos. Each row has
+three squares moving right and wrapping back to the start. The counter is
 successful swaps per elapsed second, averaged over roughly one second. It is not
 a measurement of physical display scanout: Android's compositor, the display
 refresh rate, the driver and backpressure may limit or drop frames even when the

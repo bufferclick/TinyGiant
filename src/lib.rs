@@ -99,11 +99,11 @@ fn text(s: &str, x: i32, y: i32, scale: i32, sh: i32, color: (f32,f32,f32)) {
 }
 // A demo samples the same constant-speed movement at a fixed rate; the screen
 // still updates at the app's own swap rate. No assumption about refresh rate.
-fn position(seconds: f64, rate: Option<f64>, width: i32) -> i32 {
+fn position(seconds: f64, rate: Option<f64>, width: i32, square: usize) -> i32 {
     let t = match rate { Some(r) => (seconds * r).floor() / r, None => seconds };
-    let phase = (t * 0.35).rem_euclid(2.0);
-    let progress = if phase <= 1.0 { phase } else { 2.0 - phase };
-    (progress * width.max(0) as f64) as i32
+    // Evenly spaced squares travel at the same speed and wrap independently.
+    let phase = (t * 0.35 + square as f64 / 3.0).rem_euclid(1.0);
+    (phase * width.max(0) as f64) as i32
 }
 fn draw(w: i32, h: i32, seconds: f64, fps: f64) {
     let bg = (0.035, 0.05, 0.085);
@@ -119,15 +119,18 @@ fn draw(w: i32, h: i32, seconds: f64, fps: f64) {
     let row_h = h * 19 / 100;
     let start = h * 37 / 100;
     let track_w = (w - margin * 2).max(1);
-    let bar_w = (track_w / 10).max(2);
     for (i, (label, rate, color)) in rows.iter().enumerate() {
         let y = start + i as i32 * row_h;
         text(label, margin, y, scale, h, white);
         let track_y = y + scale * 8;
         let track_h = (row_h / 3).max(3);
         fill(margin, track_y, track_w, track_h, h, (0.12, 0.16, 0.22));
-        let x = position(seconds, *rate, track_w - bar_w);
-        fill(margin + x, track_y, bar_w, track_h, h, *color);
+        let side = track_h.min((track_w / 8).max(1));
+        let travel = (track_w - side).max(1);
+        for square in 0..3 {
+            let x = position(seconds, *rate, travel, square);
+            fill(margin + x, track_y + (track_h - side) / 2, side, side, h, *color);
+        }
     }
 }
 
@@ -175,10 +178,16 @@ fn android_main(app: AndroidApp) {
 mod tests {
     use super::position;
     #[test] fn fixed_rate_holds_between_ticks() {
-        assert_eq!(position(1.001, Some(30.0), 1000), position(1.020, Some(30.0), 1000));
-        assert_ne!(position(1.001, Some(60.0), 1000), position(1.020, Some(60.0), 1000));
+        assert_eq!(position(1.001, Some(30.0), 1000, 0), position(1.020, Some(30.0), 1000, 0));
+        assert_ne!(position(1.001, Some(60.0), 1000, 0), position(1.020, Some(60.0), 1000, 0));
+    }
+    #[test] fn moves_right_then_wraps() {
+        assert!(position(1.0, None, 1000, 0) > position(0.0, None, 1000, 0));
+        assert!(position(2.9, None, 1000, 0) < position(2.8, None, 1000, 0));
+        assert_ne!(position(0.0, None, 1000, 0), position(0.0, None, 1000, 1));
+        assert_ne!(position(0.0, None, 1000, 1), position(0.0, None, 1000, 2));
     }
     #[test] fn stays_on_track() {
-        for n in 0..1000 { let x = position(n as f64 / 60.0, None, 100); assert!((0..=100).contains(&x)); }
+        for n in 0..1000 { let x = position(n as f64 / 60.0, None, 100, 0); assert!((0..=100).contains(&x)); }
     }
 }
