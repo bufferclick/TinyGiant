@@ -108,7 +108,7 @@ fn text(s: &str, x: i32, y: i32, scale: i32, sh: i32, color: (f32,f32,f32)) {
 fn position(seconds: f64, rate: Option<f64>, width: i32, square: usize) -> i32 {
     let t = match rate { Some(r) => (seconds * r).floor() / r, None => seconds };
     // Evenly spaced squares travel at the same speed and wrap independently.
-    let phase = (t * 0.35 + square as f64 / 3.0).rem_euclid(1.0);
+    let phase = (t * 1.75 + square as f64 / 3.0).rem_euclid(1.0);
     (phase * width.max(0) as f64) as i32
 }
 fn draw(w: i32, h: i32, seconds: f64, fps: f64) {
@@ -204,8 +204,8 @@ mod tests {
         assert_ne!(position(1.001, Some(60.0), 1000, 0), position(1.020, Some(60.0), 1000, 0));
     }
     #[test] fn moves_right_then_wraps() {
-        assert!(position(1.0, None, 1000, 0) > position(0.0, None, 1000, 0));
-        assert!(position(2.9, None, 1000, 0) < position(2.8, None, 1000, 0));
+        assert_eq!(position(0.1, None, 1000, 0), 175);
+        assert!(position(0.6, None, 1000, 0) < position(0.5, None, 1000, 0));
         assert_ne!(position(0.0, None, 1000, 0), position(0.0, None, 1000, 1));
         assert_ne!(position(0.0, None, 1000, 1), position(0.0, None, 1000, 2));
     }
