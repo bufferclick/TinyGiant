@@ -1,6 +1,6 @@
 //! Native Android FPS visualizer. The counter measures successful EGL swaps,
 //! not physical display scanout or an independent GPU benchmark.
-use android_activity::{AndroidApp, MainEvent, PollEvent};
+use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use std::{ffi::c_void, ptr, time::{Duration, Instant}};
 
 type Ptr = *mut c_void;
@@ -160,6 +160,14 @@ fn android_main(app: AndroidApp) {
         let active = gfx.is_some() && resumed;
         app.poll_events(if active { Some(Duration::ZERO) } else { None }, |event| {
             if let PollEvent::Main(e) = event { match e {
+                MainEvent::InputAvailable => {
+                    // Every input event must be finished, even though this app
+                    // does not consume touch or key input. Leaving the queue
+                    // pending can cause Android's input-dispatch ANR dialog.
+                    if let Ok(mut input) = app.input_events_iter() {
+                        while input.next(|_| InputStatus::Unhandled) {}
+                    }
+                }
                 MainEvent::Resume { .. } => { resumed = true; last = Instant::now(); frames = 0; fps = 0.0; }
                 MainEvent::Pause => { resumed = false; }
                 MainEvent::InitWindow { .. } => {
