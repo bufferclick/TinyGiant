@@ -143,7 +143,7 @@ fn android_main(app: AndroidApp) {
         let active = gfx.is_some() && resumed;
         app.poll_events(if active { Some(Duration::ZERO) } else { None }, |event| {
             if let PollEvent::Main(e) = event { match e {
-                MainEvent::Resume => { resumed = true; last = Instant::now(); frames = 0; fps = 0.0; }
+                MainEvent::Resume { .. } => { resumed = true; last = Instant::now(); frames = 0; fps = 0.0; }
                 MainEvent::Pause => { resumed = false; }
                 MainEvent::InitWindow { .. } => {
                     gfx = None;
